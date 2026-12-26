@@ -5,7 +5,8 @@
 #include <std_msgs/msg/string.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <opencv2/opencv.hpp>
-#include <opencv2/aruco.hpp>
+// opencv2/aruco.hpp was the contrib-era umbrella header; the module is part of objdetect now.
+#include <opencv2/objdetect/aruco_detector.hpp>
 #include <cv_bridge/cv_bridge.hpp>
 #include <image_transport/image_transport.hpp>
 #include <tf2_ros/transform_broadcaster.h>
@@ -52,7 +53,7 @@ private:
   void logCvMat(const cv::Mat & mat, const std::string & name);
   void logVec3d(const cv::Vec3d & vec, const std::string & name);
   void draw3dAxis(cv::Mat & Image, const cv::Vec3d & tvec, const cv::Vec3d & rvec, int lineSize);
-  cv::aruco::PREDEFINED_DICTIONARY_NAME dictNameToEnum(const std::string & dict_name);
+  cv::aruco::PredefinedDictionaryType dictNameToEnum(const std::string & dict_name);
 
   // ROS 2 Publisher for ArUco marker info
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr marker_info_publisher_;
@@ -70,8 +71,12 @@ private:
   std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
 
   // ArUco marker detector variables
-  cv::Ptr<cv::aruco::Dictionary> aruco_dict_;
-  cv::Ptr<cv::aruco::DetectorParameters> aruco_parameters_;
+  // Value types since 4.7: getPredefinedDictionary() returns a Dictionary rather than a Ptr, and
+  // DetectorParameters::create() is gone. detectMarkers() is a member of ArucoDetector now, so the
+  // detector is held here and rebuilt whenever the dictionary or parameters change.
+  cv::aruco::Dictionary aruco_dict_;
+  cv::aruco::DetectorParameters aruco_parameters_;
+  cv::aruco::ArucoDetector aruco_detector_;
 
   cv::Mat camera_matrix_;
   cv::Mat camera_distortion_;

@@ -49,8 +49,12 @@ void ArucoMarkersNode::initialize()
   tf_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(*this);
 
   // Set up ArUco marker detector
+  // Both are values now: getPredefinedDictionary() returns a Dictionary, and
+  // DetectorParameters::create() no longer exists. The detector is built from the pair, because
+  // detectMarkers() moved from a free function onto ArucoDetector.
   aruco_dict_ = cv::aruco::getPredefinedDictionary(utils::dictNameToEnum(dictionary_));
-  aruco_parameters_ = cv::aruco::DetectorParameters::create();
+  aruco_parameters_ = cv::aruco::DetectorParameters();
+  aruco_detector_ = cv::aruco::ArucoDetector(aruco_dict_, aruco_parameters_);
 
   RCLCPP_INFO(this->get_logger(), "Waiting for camera info.");
   sensor_msgs::msg::CameraInfo camera_info;
@@ -126,18 +130,46 @@ void ArucoMarkersNode::image_callback(const sensor_msgs::msg::Image::ConstShared
 
     cv::Mat undistortedImage;
     cv::undistort(image, undistortedImage, camera_matrix_, camera_distortion_);
-    cv::aruco::detectMarkers(
-        undistortedImage, aruco_dict_, marker_corners, marker_ids,
-        aruco_parameters_, rejected_candidates);
+    aruco_detector_.detectMarkers(
+        undistortedImage, marker_corners, marker_ids, rejected_candidates);
 
     if (!marker_ids.empty()) {
         // Estimate the pose of the ArUco markers (using solvePnP)
       std::vector<cv::Vec3d> tvecs;
       std::vector<cv::Vec3d> rvecs;
 
-      cv::aruco::estimatePoseSingleMarkers(
-          marker_corners, marker_size_, camera_matrix_,
-          camera_distortion_, rvecs, tvecs);
+      // estimatePoseSingleMarkers() was removed in OpenCV 4.7. The replacement is the one OpenCV's
+      // own migration guide gives: solvePnP per marker against the marker's canonical object points.
+      // The corner order matches what detectMarkers() returns -- top-left, top-right, bottom-right,
+      // bottom-left -- with the marker centred on its own origin and lying in the z=0 plane, which
+      // reproduces the frame the old call produced.
+      {
+        const float half = static_cast<float>(marker_size_) / 2.0f;
+        const std::vector<cv::Point3f> object_points{
+            {-half,  half, 0.0f},
+            { half,  half, 0.0f},
+            { half, -half, 0.0f},
+            {-half, -half, 0.0f}};
+
+        rvecs.resize(marker_corners.size());
+        tvecs.resize(marker_corners.size());
+        for (size_t m = 0; m < marker_corners.size(); ++m) {
+          cv::Vec3d rvec;
+          cv::Vec3d tvec;
+          // camera_distortion_ is passed, not a zero vector, to keep this behaving exactly as the
+          // removed call did. Note that the image handed to detectMarkers() above was already
+          // undistorted, so correcting again here is arguably wrong -- there is even an unused
+          // dist_coeffs of zeros declared a few lines up, which suggests upstream noticed. Left as
+          // it was: changing it would alter the poses this node reports, and that is not something
+          // this port can validate.
+          if (cv::solvePnP(
+                  object_points, marker_corners[m], camera_matrix_, camera_distortion_,
+                  rvec, tvec, false, cv::SOLVEPNP_IPPE_SQUARE)) {
+            rvecs[m] = rvec;
+            tvecs[m] = tvec;
+          }
+        }
+      }
 
       if (tvecs.empty() || rvecs.empty()) {
         RCLCPP_WARN(this->get_logger(), "Pose estimation failed for marker.");
